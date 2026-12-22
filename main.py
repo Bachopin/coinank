@@ -314,6 +314,26 @@ def cleanup_old_github_images() -> int:
         return 0
 
 
+def _query_today_notion_pages(notion: NotionClient) -> dict:
+    """兼容新旧 Notion SDK：旧版用 databases.query，新版用 data_sources.query"""
+    query_filter = {"property": "isToday", "formula": {"checkbox": {"equals": True}}}
+    if hasattr(notion.databases, "query"):
+        return notion.databases.query(
+            database_id=NOTION_DB_ID,
+            filter=query_filter,
+        )
+
+    database = notion.databases.retrieve(database_id=NOTION_DB_ID)
+    data_sources = database.get("data_sources") or []
+    if not data_sources:
+        raise RuntimeError("Notion 数据库没有可用的 data source")
+    data_source_id = data_sources[0]["id"]
+    return notion.data_sources.query(
+        data_source_id=data_source_id,
+        filter=query_filter,
+    )
+
+
 def get_today_notion_page() -> Optional[str]:
     """查询 Notion 数据库中今天的页面"""
     if not NOTION_TOKEN or not NOTION_DB_ID:
@@ -323,10 +343,7 @@ def get_today_notion_page() -> Optional[str]:
     try:
         notion = NotionClient(auth=NOTION_TOKEN)
         logger.info("正在查询 isToday 为 True 的页面...")
-        response = notion.databases.query(
-            database_id=NOTION_DB_ID,
-            filter={"property": "isToday", "formula": {"checkbox": {"equals": True}}}
-        )
+        response = _query_today_notion_pages(notion)
         results = response.get('results', [])
         if not results:
             logger.warning("未找到 isToday 为 True 的 Notion 页面")

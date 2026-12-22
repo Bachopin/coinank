@@ -1,6 +1,6 @@
 pytz>=2023.3
 PyGithub>=1.59.0
-notion-client>=2.0.0
+notion-client>=2.6.0
 requests>=2.31.0
 python-dotenv>=1.0.0
 matplotlib>=3.7.0
