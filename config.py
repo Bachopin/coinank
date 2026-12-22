@@ -74,8 +74,23 @@ SERVER_BROWSER_ARGS = [
 # User-Agent
 USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
-# 相机按钮选择器
+# 截图按钮选择器（CoinAnk 新版图表工具栏）
+SCREENSHOT_BUTTON_SELECTOR = 'button[aria-label="截图"]'
+
+# 兼容旧版相机按钮
 CAMERA_BUTTON_SELECTOR = ".anticon.anticon-camera"
+
+# 登录会话文件（由 login_coinank.py 生成，不要提交到 git）
+STORAGE_STATE_PATH = SCRIPT_DIR / 'coinank_storage.json'
+
+# 登录页
+LOGIN_URL = "https://coinank.com/zh/login"
+
+# 图表登录墙文案
+LOGIN_WALL_TEXT = "请登录后使用图表功能"
+
+# 判定空白图：接近白色的像素占比超过该阈值则视为失败
+BLANK_IMAGE_WHITE_RATIO = 0.97
 
 # ============================================================
 # 重试配置

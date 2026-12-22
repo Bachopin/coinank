@@ -1,12 +1,13 @@
-# CoinAnk 清算地图自动抓取脚本 v1.0
+# BTC 清算图自动生成脚本 v1.1
 
-基于 Playwright 的自动化脚本，每日自动抓取 CoinAnk 比特币清算图并同步到 Notion。
+用 Binance / Bybit / OKX 的公开 K 线和持仓量，估算并绘制比特币清算图，再同步到 Notion。不再依赖 CoinAnk 页面截图。
 
 ## 功能特性
 
-- 🖼️ **双图抓取**：清算热力图（1M）+ 全网聚合清算图（1W）
-- ☁️ **GitHub 存储**：自动上传截图到 GitHub 仓库
+- 🖼️ **双图生成**：清算热力图（1M，Binance）+ 全网聚合清算图（1W，Binance/Bybit/OKX）
+- ☁️ **GitHub 存储**：自动上传图片到 GitHub 仓库
 - 📝 **Notion 同步**：自动更新 Notion 数据库页面
+- 📌 **模型说明**：图中强度是根据持仓量变化和假设杠杆估算的，不是交易所真实仓位
 - 🔄 **防重复执行**：每日只执行一次，失败自动重试
 - 🧹 **自动清理**：GitHub 图片保留 30 天，自动清理过期文件
 - ⏱️ **超时保护**：全局 10 分钟超时，防止脚本卡死
@@ -32,7 +33,6 @@ source .venv/bin/activate
 
 # 安装依赖
 pip install -r requirements.txt
-playwright install chromium
 ```
 
 ### 配置
@@ -86,7 +86,7 @@ crontab -e
 
 1. 每小时触发一次
 2. 检查锁文件，如果今天已成功执行则跳过
-3. 抓取截图 → 上传 GitHub → 同步 Notion
+3. 生成图表 → 上传 GitHub → 同步 Notion
 4. 成功后标记完成，当天不再重复执行
 5. 失败则下一小时自动重试
 
@@ -95,6 +95,7 @@ crontab -e
 ```
 coinank/
 ├── main.py           # 主脚本
+├── liq_charts.py     # 拉公开数据并绘图
 ├── config.py         # 配置文件
 ├── run_daily.sh      # 定时任务启动脚本
 ├── requirements.txt  # Python 依赖
@@ -115,9 +116,8 @@ coinank/
 
 ### 常见问题
 
-1. **页面加载超时**：检查网络连接，脚本会自动重试
-2. **Playwright 未安装**：运行 `playwright install chromium`
-3. **权限不足**：确保 `run_daily.sh` 有执行权限 (`chmod +x run_daily.sh`)
+1. **交易所接口失败**：检查网络连接，脚本会自动重试
+2. **权限不足**：确保 `run_daily.sh` 有执行权限 (`chmod +x run_daily.sh`)
 
 ## 资源消耗
 

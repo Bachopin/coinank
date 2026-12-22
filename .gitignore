@@ -45,6 +45,9 @@ images/
 # 防重补跑锁文件
 daily_task.lock
 
+# CoinAnk 登录会话
+coinank_storage.json
+
 # 系统文件
 .DS_Store
 .DS_Store?

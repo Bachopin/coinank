@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-CoinAnk 比特币清算热力图 + 聚合图自动抓取脚本 v1.0
+BTC 清算热力图 + 聚合图自动生成脚本 v1.1
 
 功能特性：
-- 自动抓取 CoinAnk 清算热力图和聚合清算图
+- 用交易所公开 K 线和持仓量估算并绘制清算图
 - 上传到 GitHub 仓库并生成 raw 链接
 - 同步图片链接到 Notion 数据库
 - 防重复执行机制（每日只执行一次）
@@ -13,7 +13,7 @@ CoinAnk 比特币清算热力图 + 聚合图自动抓取脚本 v1.0
 - 全局超时保护
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # ============================================================
 # 第一步：最轻量级的导入和检查（避免不必要的库加载）
@@ -51,7 +51,7 @@ def get_today_beijing() -> str:
 def check_if_done_today_early():
     """
     早期检查：在导入重量级库之前就检查今日任务是否已完成
-    如果已完成，直接退出，避免加载 Playwright、GitHub、Notion 等重库
+    如果已完成，直接退出，避免加载绘图、GitHub、Notion 等重库
     """
     today = get_today_beijing()
     lock_file_path = SCRIPT_DIR / LOCK_FILE
@@ -85,22 +85,19 @@ import glob
 import signal
 from typing import Optional
 
-from playwright.sync_api import sync_playwright, Page, TimeoutError as PlaywrightTimeout
 from github import Github, GithubException, Auth
 from notion_client import Client as NotionClient
 from notion_client.errors import APIResponseError
 
+from liq_charts import generate_aggregate_map_chart, generate_heatmap_chart
+
 # 加载配置
 from config import (
-    HEATMAP_URL, AGGREGATE_URL,
-    VIEWPORT, WAIT_TIME_MS, PAGE_TIMEOUT_MS, DOWNLOAD_TIMEOUT_MS,
-    BROWSER_ARGS, SERVER_BROWSER_ARGS, USER_AGENT, CAMERA_BUTTON_SELECTOR,
-    MAX_RETRIES, RETRY_WAIT_BASE_SECONDS,
     ENABLE_GITHUB_CLEANUP, GITHUB_IMAGE_RETENTION_DAYS,
     LOCAL_LOG_RETENTION_DAYS, ROTATED_LOG_RETENTION_DAYS,
     ERROR_SCREENSHOT_RETENTION_DAYS, LOG_MAX_SIZE_MB,
     GLOBAL_TIMEOUT_SECONDS,
-    GITHUB_TOKEN, GITHUB_REPO, NOTION_TOKEN, NOTION_DB_ID, HEADLESS,
+    GITHUB_TOKEN, GITHUB_REPO, NOTION_TOKEN, NOTION_DB_ID,
 )
 
 # 检测运行环境
@@ -117,7 +114,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-logger.info(f"CoinAnk 脚本 v{__version__}")
+logger.info(f"清算图脚本 v{__version__}")
 logger.info(f"运行环境: {platform.system()}, 服务器模式: {IS_SERVER}")
 
 # 验证环境变量
@@ -163,235 +160,26 @@ def mark_as_done():
         logger.error(f"保存任务完成标记失败: {e}")
 
 
-def _get_browser_args() -> list:
-    """获取浏览器启动参数"""
-    args = BROWSER_ARGS.copy()
-    if IS_SERVER:
-        args.extend(SERVER_BROWSER_ARGS)
-    return args
-
-
-def _save_error_screenshot(page: Optional[Page], filename: str):
-    """保存错误时的页面截图用于调试"""
-    if not page:
-        return
-    try:
-        error_file = SCRIPT_DIR / f"error_{os.path.basename(filename)}"
-        page.screenshot(path=str(error_file))
-        logger.info(f"错误快照已保存: {error_file}")
-    except Exception as e:
-        logger.debug(f"保存错误快照失败: {e}")
-
-
-def capture_screenshot(page_url: str, filename: str) -> bool:
-    """使用 Playwright 访问页面并抓取截图"""
-    logger.info(f"开始抓取截图: {page_url}")
-    browser = None
-    context = None
-    page = None
-    
-    try:
-        with sync_playwright() as p:
-            headless_mode = IS_SERVER or HEADLESS
-            browser = p.chromium.launch(headless=headless_mode, args=_get_browser_args())
-            context = browser.new_context(viewport=VIEWPORT, user_agent=USER_AGENT)
-            page = context.new_page()
-            page.set_default_timeout(PAGE_TIMEOUT_MS)
-            
-            logger.info(f"访问页面: {page_url}")
-            try:
-                page.goto(page_url, timeout=PAGE_TIMEOUT_MS, wait_until='domcontentloaded')
-            except PlaywrightTimeout:
-                logger.warning("页面加载超时，尝试继续执行...")
-            
-            try:
-                page.wait_for_load_state('load', timeout=30000)
-            except PlaywrightTimeout:
-                logger.warning("等待 load 状态超时，继续执行...")
-            
-            logger.info("页面加载完成，等待图表渲染...")
-            page.wait_for_timeout(WAIT_TIME_MS)
-
-            # 定位图表容器
-            all_time_selectors = page.locator(".ant-select-selector")
-            target_selector = None
-            
-            try:
-                all_time_selectors.first.wait_for(timeout=10000)
-            except PlaywrightTimeout:
-                logger.warning("等待时间选择器超时")
-            
-            selector_count = all_time_selectors.count()
-            for i in range(selector_count):
-                try:
-                    txt = all_time_selectors.nth(i).text_content(timeout=5000)
-                    if txt and txt.strip() == '1d':
-                        target_selector = all_time_selectors.nth(i)
-                        break
-                except Exception:
-                    continue
-                    
-            if target_selector is None:
-                logger.warning("未找到 '1d' 时间选择器，使用备用策略")
-                if selector_count >= 2:
-                    target_selector = all_time_selectors.nth(1)
-                elif selector_count >= 1:
-                    target_selector = all_time_selectors.first
-                else:
-                    raise Exception("未找到任何时间选择器，页面可能未正确加载")
-                    
-            chart_container = target_selector.locator("..").locator("..")
-            logger.info("已定位下方图表容器")
-
-            # 切换时间周期（聚合图需要切换到 1w）
-            if '/liq-map/' in page_url and 'heat-map' not in page_url:
-                logger.info("聚合图页面，切换到 1w 周期")
-                try:
-                    target_selector.click()
-                    page.wait_for_timeout(1000)
-                    dropdown_item = page.locator(".ant-select-dropdown .ant-select-item[title='1w']")
-                    if dropdown_item.count() == 0:
-                        dropdown_item = page.locator("text=1w").last
-                    dropdown_item.click()
-                    logger.info("已切换到 1w 周期")
-                    page.wait_for_timeout(8000)
-                except Exception as e:
-                    logger.warning(f"切换时间周期失败: {e}")
-            else:
-                logger.info("热图页面，保持 1M 周期，无需切换")
-
-            # 滚动页面
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight / 3)")
-            page.wait_for_timeout(2000)
-
-            # 处理登录遮罩层（如果存在）
-            try:
-                login_mask = page.locator(".login-mask")
-                if login_mask.count() > 0:
-                    logger.info("检测到登录遮罩层，尝试移除...")
-                    # 方法1: 通过 JavaScript 移除遮罩层
-                    page.evaluate("""
-                        () => {
-                            const masks = document.querySelectorAll('.login-mask');
-                            masks.forEach(mask => {
-                                mask.style.display = 'none';
-                                mask.style.visibility = 'hidden';
-                                mask.style.opacity = '0';
-                                mask.style.pointerEvents = 'none';
-                            });
-                        }
-                    """)
-                    page.wait_for_timeout(1000)
-                    
-                    # 方法2: 尝试点击遮罩层上的关闭按钮（如果有）
-                    close_buttons = page.locator(".login-mask [class*='close'], .login-mask [class*='cancel'], .login-mask .anticon-close")
-                    if close_buttons.count() > 0:
-                        close_buttons.first.click()
-                        logger.info("已点击遮罩层关闭按钮")
-                        page.wait_for_timeout(1000)
-                    
-                    # 验证遮罩层是否已移除
-                    if login_mask.count() > 0:
-                        # 强制移除
-                        page.evaluate("""
-                            () => {
-                                const masks = document.querySelectorAll('.login-mask');
-                                masks.forEach(mask => mask.remove());
-                            }
-                        """)
-                        logger.info("已强制移除登录遮罩层")
-                    else:
-                        logger.info("登录遮罩层已成功移除")
-            except Exception as e:
-                logger.warning(f"处理登录遮罩层时出错（继续执行）: {e}")
-
-            # 点击相机按钮下载截图
-            with page.expect_download(timeout=DOWNLOAD_TIMEOUT_MS) as download_info:
-                camera_button = chart_container.locator(CAMERA_BUTTON_SELECTOR)
-                if camera_button.count() > 0:
-                    camera_button.click()
-                    logger.info("已点击相机按钮")
-                else:
-                    alt_selectors = ['[class*="camera"]', '[class*="download"]', '[class*="export"]']
-                    clicked = False
-                    for sel in alt_selectors:
-                        element = chart_container.locator(sel)
-                        if element.count() > 0:
-                            element.click()
-                            logger.info(f"已点击备用选择器: {sel}")
-                            clicked = True
-                            break
-                    if not clicked:
-                        if page.is_visible(CAMERA_BUTTON_SELECTOR):
-                            page.click(CAMERA_BUTTON_SELECTOR)
-                            logger.info("已点击全局相机按钮")
-                        else:
-                            raise Exception("未找到可点击的相机按钮")
-
-            download = download_info.value
-            logger.info(f"下载开始: {download.suggested_filename}")
-            
-            file_path = SCRIPT_DIR / filename
-            download.save_as(str(file_path))
-            
-            # 验证文件
-            if not file_path.exists():
-                raise Exception(f"文件保存失败: {file_path}")
-            file_size = file_path.stat().st_size
-            if file_size < 1000:
-                raise Exception(f"文件大小异常: {file_size} bytes")
-                
-            logger.info(f"截图已保存为: {file_path} ({file_size / 1024:.1f} KB)")
-            return True
-            
-    except PlaywrightTimeout as e:
-        logger.error(f"Playwright 超时: {e}")
-        _save_error_screenshot(page, filename)
-        return False
-    except Exception as e:
-        logger.error(f"抓取截图失败: {e}")
-        _save_error_screenshot(page, filename)
-        return False
-    finally:
-        try:
-            if context:
-                context.close()
-            if browser:
-                browser.close()
-        except Exception:
-            pass
-
-
-def capture_screenshot_with_retry(page_url: str, filename: str) -> bool:
-    """带重试机制的截图抓取"""
-    last_error = None
-    for attempt in range(MAX_RETRIES):
-        if attempt > 0:
-            wait_time = RETRY_WAIT_BASE_SECONDS * (attempt + 1)
-            logger.info(f"第 {attempt + 1} 次重试，等待 {wait_time} 秒...")
-            time.sleep(wait_time)
-        
-        try:
-            if capture_screenshot(page_url, filename):
-                return True
-        except Exception as e:
-            last_error = e
-            logger.warning(f"第 {attempt + 1} 次尝试失败: {e}")
-    
-    logger.error(f"截图抓取失败，已重试 {MAX_RETRIES} 次。最后错误: {last_error}")
-    return False
-
-
-def scrape_heatmap() -> Optional[str]:
-    """抓取清算热力图"""
+def generate_heatmap() -> Optional[str]:
+    """用公开数据生成清算热力图"""
     filename = f"{get_today_beijing()}_BTC_清算热力图_1M.png"
-    return filename if capture_screenshot_with_retry(HEATMAP_URL, filename) else None
+    try:
+        generate_heatmap_chart(SCRIPT_DIR / filename)
+        return filename
+    except Exception as e:
+        logger.error(f"生成清算热力图失败: {e}")
+        return None
 
 
-def scrape_liquidation_map() -> Optional[str]:
-    """抓取聚合清算图"""
+def generate_liquidation_map() -> Optional[str]:
+    """用公开数据生成聚合清算图"""
     filename = f"{get_today_beijing()}_BTC_全网聚合清算_1W.png"
-    return filename if capture_screenshot_with_retry(AGGREGATE_URL, filename) else None
+    try:
+        generate_aggregate_map_chart(SCRIPT_DIR / filename)
+        return filename
+    except Exception as e:
+        logger.error(f"生成聚合清算图失败: {e}")
+        return None
 
 
 def upload_to_github(file_path: str) -> Optional[str]:
@@ -686,7 +474,7 @@ def _run_main_task():
     """实际的主任务逻辑"""
     check_if_done_today()
     
-    logger.info("=== CoinAnk 自动抓取脚本开始 ===")
+    logger.info("=== 清算图自动生成脚本开始 ===")
     
     # 清理本地旧文件
     try:
@@ -694,24 +482,13 @@ def _run_main_task():
         rotate_log_if_needed()
     except Exception as e:
         logger.warning(f"本地清理过程中出现错误: {e}")
-    
-    # 检查 Playwright
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            browser.close()
-        logger.info("Playwright 浏览器检查通过")
-    except Exception as e:
-        logger.error(f"Playwright 浏览器未正确安装: {e}")
-        logger.error("请运行: playwright install chromium")
-        return
 
-    # 1. 抓取截图
-    heatmap_file = scrape_heatmap()
-    liq_map_file = scrape_liquidation_map()
+    # 1. 用公开数据生成图表
+    heatmap_file = generate_heatmap()
+    liq_map_file = generate_liquidation_map()
 
     if not heatmap_file and not liq_map_file:
-        logger.error("两个截图均抓取失败，脚本终止")
+        logger.error("两张图均生成失败，脚本终止")
         return
 
     # 2. 上传到 GitHub
